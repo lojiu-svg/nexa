@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mi visor M3U (prueba)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #10141c; color: #fff; font-family: Arial, sans-serif; font-size: 20px; }
+  #panel { position: fixed; top: 0; bottom: 0; left: 0; width: 34%; overflow-y: auto; padding: 14px; background: #181e2a; }
+  #main { margin-left: 34%; padding: 14px; }
+  button { display: block; width: 100%; margin: 0 0 8px; padding: 12px; font-size: 20px; text-align: left;
+           color: #fff; background: #252d3d; border: 3px solid transparent; border-radius: 6px; cursor: pointer; }
+  button:focus { border-color: #ffd23f; background: #33405a; outline: none; }
+  button.activo { background: #1f6f4a; }
+  video { width: 100%; max-height: 70vh; background: #000; }
+  #estado { min-height: 3em; line-height: 1.4; }
+  small { color: #aab4c8; font-size: 15px; }
+  @media (max-width: 700px) {
+    #panel { position: static; width: 100%; max-height: 45vh; }
+    #main { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<div id="panel">
+  <button id="actualizar">&#8635; Actualizar lista</button>
+  <div id="canales"></div>
+</div>
+<div id="main">
+  <video id="video" controls autoplay playsinline></video>
+  <p id="estado">Cargando lista...</p>
+  <button id="completa">Pantalla completa</button>
+  <small>Flechas arriba/abajo: elegir canal. OK/Enter: ver. Derecha: pantalla completa. Izquierda: volver a la lista.</small>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script>
+// Escrito en JavaScript antiguo (ES5) para que funcione en navegadores de TV viejos.
+var ARCHIVO = 'lista.m3u';   // debe estar en la misma carpeta que este index.html
+var video = document.getElementById('video');
+var estado = document.getElementById('estado');
+var contenedor = document.getElementById('canales');
+var botonCompleta = document.getElementById('completa');
+var hls = null;
+var actual = null;
+var intentoHls = false;
+
+function decir(texto) { estado.textContent = texto; }
+
+function leerM3U(texto) {
+  var lineas = texto.split(/\r?\n/), lista = [], nombre = '';
+  for (var i = 0; i < lineas.length; i++) {
+    var l = lineas[i].trim();
+    if (l.indexOf('#EXTINF') === 0) {
+      // El nombre va después de la primera coma que no está entre comillas
+      var m = l.match(/^#EXTINF:(?:[^,"]|"[^"]*")*,(.*)$/);
+      nombre = m ? m[1].trim() : '';
+    } else if (l && l.charAt(0) !== '#') {
+      if (/^https?:\/\//i.test(l)) {
+        lista.push({ nombre: nombre || 'Canal ' + (lista.length + 1), url: l });
+      }
+      nombre = '';
+    }
+  }
+  return lista;
+}
+
+function cargarLista() {
+  decir('Cargando lista...');
+  var x = new XMLHttpRequest();
+  x.open('GET', ARCHIVO + '?v=' + new Date().getTime());  // evita la copia guardada
+  x.onload = function () {
+    if (x.status !== 200) {
+      decir('No encontré ' + ARCHIVO + ' (error ' + x.status + '). Súbelo junto a index.html.');
+      return;
+    }
+    mostrar(leerM3U(x.responseText));
+  };
+  x.onerror = function () {
+    decir('No pude leer la lista. Abre la página desde GitHub Pages, no con doble clic.');
+  };
+  x.send();
+}
+
+function mostrar(lista) {
+  contenedor.innerHTML = '';
+  for (var i = 0; i < lista.length; i++) crearBoton(lista[i], i);
+  if (!lista.length) { decir('La lista no tiene canales válidos.'); return; }
+  decir(lista.length + ' canales cargados. Elige uno.');
+  contenedor.firstChild.focus();
+}
+
+function crearBoton(canal, i) {
+  var b = document.createElement('button');
+  var marca = /^http:/i.test(canal.url) ? ' [http]' : '';
+  b.textContent = (i + 1) + '. ' + canal.nombre + marca;
+  b.onclick = function () {
+    var previo = contenedor.querySelector('.activo');
+    if (previo) previo.className = '';
+    b.className = 'activo';
+    ver(canal);
+  };
+  contenedor.appendChild(b);
+}
+
+function detener() {
+  if (hls) { hls.destroy(); hls = null; }
+  video.removeAttribute('src');
+  video.load();
+}
+
+function reproducir() {
+  var p = video.play();
+  if (p && p['catch']) p['catch'](function () {});
+}
+
+function ver(canal) {
+  detener();
+  actual = canal;
+  intentoHls = false;
+  decir('Abriendo ' + canal.nombre + '...');
+  var esHls = /\.m3u8/i.test(canal.url);
+  // Primero el reproductor propio del navegador; si no sabe HLS, hls.js
+  if (esHls && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls && Hls.isSupported()) {
+    usarHls(canal);
+  } else {
+    video.src = canal.url;
+    reproducir();
+  }
+}
+
+function usarHls(canal) {
+  intentoHls = true;
+  hls = new Hls();
+  hls.on(Hls.Events.ERROR, function (evento, datos) {
+    if (datos.fatal) fallo('hls.js: ' + datos.details);
+  });
+  hls.loadSource(canal.url);
+  hls.attachMedia(video);
+  hls.on(Hls.Events.MANIFEST_PARSED, reproducir);
+}
+
+function fallo(detalle) {
+  if (!actual) return;
+  var causa = 'Puede estar caído, bloqueado por el servidor o en un formato no compatible.';
+  if (location.protocol === 'https:' && /^http:/i.test(actual.url)) {
+    causa = 'El canal es http y la página es https: es probable que el navegador lo bloquee.';
+  } else if (/\.ts(\?|$)/i.test(actual.url)) {
+    causa = 'Es un canal .ts directo y muchos navegadores no lo reproducen.';
+  }
+  decir('No se pudo ver ' + actual.nombre + '. ' + causa + ' (' + detalle + ')');
+}
+
+video.addEventListener('error', function () {
+  if (hls || !actual || !video.getAttribute('src')) return;
+  // Segundo intento con hls.js si el reproductor propio falló
+  if (!intentoHls && /\.m3u8/i.test(actual.url) && window.Hls && Hls.isSupported()) {
+    video.removeAttribute('src');
+    usarHls(actual);
+  } else {
+    fallo('código ' + (video.error ? video.error.code : '?'));
+  }
+});
+video.addEventListener('playing', function () { decir('Viendo: ' + actual.nombre); });
+
+function pantallaCompleta() {
+  var f = video.requestFullscreen || video.webkitRequestFullscreen || video.webkitEnterFullscreen;
+  if (f) f.call(video); else decir('Este navegador no permite pantalla completa desde la página.');
+}
+
+function enFoco() {
+  var b = contenedor.querySelector('.activo') || contenedor.firstChild;
+  if (b) b.focus();
+}
+
+document.addEventListener('keydown', function (e) {
+  var k = e.keyCode;
+  var botones = [document.getElementById('actualizar')].concat(
+    Array.prototype.slice.call(contenedor.children));
+  var i = botones.indexOf(document.activeElement);
+  if (k === 38 || k === 40) {            // arriba / abajo
+    e.preventDefault();
+    if (i < 0) { enFoco(); return; }
+    var n = (i + (k === 40 ? 1 : -1) + botones.length) % botones.length;
+    botones[n].focus();
+  } else if (k === 39) {                 // derecha
+    e.preventDefault();
+    botonCompleta.focus();
+  } else if (k === 37) {                 // izquierda
+    e.preventDefault();
+    enFoco();
+  }
+});
+
+document.getElementById('actualizar').onclick = cargarLista;
+botonCompleta.onclick = pantallaCompleta;
+cargarLista();
+</script>
+</body>
+</html>
